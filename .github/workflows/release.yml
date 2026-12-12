@@ -1,12 +1,15 @@
 name: Executáveis
 
 # Gera executáveis standalone para Windows, macOS e Linux.
-# - Ao publicar uma etiqueta vX.Y.Z: cria uma Release com os três ficheiros.
+# - Em cada envio para o ramo "standalone" (ou numa etiqueta vX.Y.Z): cria/actualiza a Release vX.Y.Z
+#   (versão lida de mirofish/__init__.py) com os três ficheiros.
 # - Manualmente (Actions → Executáveis → Run workflow): os ficheiros ficam como artefactos da execução.
 
 on:
   push:
+    branches: [standalone]
     tags: ["v*"]
+    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 permissions:
@@ -61,10 +64,21 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/standalone'
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Versão
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            v=$(python3 -c "import re;print(re.search(r'__version__ = \"(.+?)\"', open('mirofish/__init__.py').read()).group(1))")
+            echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -72,10 +86,13 @@ jobs:
       - name: Publicar Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: MiroFish Standalone ${{ steps.ver.outputs.tag }}
           files: artifacts/*
-          generate_release_notes: true
+          overwrite_files: true
           body: |
-            ## MiroFish Standalone ${{ github.ref_name }}
+            ## MiroFish Standalone ${{ steps.ver.outputs.tag }}
 
             Descarregue o ficheiro do seu sistema e execute-o. A aplicação abre no browser.
 
