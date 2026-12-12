@@ -1,0 +1,6 @@
+# MiroFish Standalone — dependências de execução (todas puras ou com wheels para Windows/macOS/Linux)
+flask>=3.0
+waitress>=3.0
+pypdf>=4.0
+openpyxl>=3.1
+certifi>=2024.0

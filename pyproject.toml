@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mirofish-standalone"
+dynamic = ["version"]
+description = "MiroFish Standalone — motor de inteligência de enxame auto-contido: grafo de conhecimento local, simulação social multi-agente e relatórios de previsão."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "MiroFish Standalone contributors" }]
+keywords = ["swarm intelligence", "multi-agent", "simulation", "LLM", "prediction", "GraphRAG", "MiroFish"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+  "Operating System :: OS Independent",
+  "Natural Language :: Portuguese",
+  "Natural Language :: English",
+]
+dependencies = [
+  "flask>=3.0",
+  "waitress>=3.0",
+  "pypdf>=4.0",
+  "openpyxl>=3.1",
+  "certifi>=2024.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pyinstaller>=6.0"]
+
+[project.scripts]
+mirofish = "mirofish.__main__:main"
+mirofish-standalone = "mirofish.__main__:main"
+
+[project.urls]
+"Projecto original (MiroFish)" = "https://github.com/666ghj/MiroFish"
+
+[tool.setuptools]
+packages = ["mirofish", "mirofish.services"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+mirofish = ["static/*", "static/**/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mirofish.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

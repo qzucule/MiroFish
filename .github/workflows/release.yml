@@ -1,0 +1,87 @@
+name: Executáveis
+
+# Gera executáveis standalone para Windows, macOS e Linux.
+# - Ao publicar uma etiqueta vX.Y.Z: cria uma Release com os três ficheiros.
+# - Manualmente (Actions → Executáveis → Run workflow): os ficheiros ficam como artefactos da execução.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: MiroFish-Standalone-Windows.exe
+            binary: dist/MiroFish-Standalone.exe
+          - os: macos-latest
+            artifact: MiroFish-Standalone-macOS
+            binary: dist/MiroFish-Standalone
+          - os: ubuntu-latest
+            artifact: MiroFish-Standalone-Linux
+            binary: dist/MiroFish-Standalone
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pillow pytest
+      - name: Testes
+        run: pytest -q
+      - name: Construir executável
+        run: pyinstaller packaging/mirofish.spec --noconfirm
+      - name: Verificar executável
+        shell: bash
+        run: |
+          "${{ matrix.binary }}" --version
+          export MIROFISH_HOME="$RUNNER_TEMP/mfhome"
+          "${{ matrix.binary }}" demo --rounds 3 --agents 6 --out "$RUNNER_TEMP/out"
+          ls -la "$RUNNER_TEMP/out"
+      - name: Renomear
+        shell: bash
+        run: |
+          mkdir -p out
+          cp "${{ matrix.binary }}" "out/${{ matrix.artifact }}"
+          chmod +x "out/${{ matrix.artifact }}" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publicar Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            ## MiroFish Standalone ${{ github.ref_name }}
+
+            Descarregue o ficheiro do seu sistema e execute-o. A aplicação abre no browser.
+
+            - **Windows**: `MiroFish-Standalone-Windows.exe` (se o SmartScreen avisar: *Mais informações → Executar mesmo assim*).
+            - **macOS**: `MiroFish-Standalone-macOS` — no Terminal: `chmod +x MiroFish-Standalone-macOS && ./MiroFish-Standalone-macOS`
+              (na primeira vez: clique com o botão direito → *Abrir*, porque o binário não está assinado).
+            - **Linux**: `chmod +x MiroFish-Standalone-Linux && ./MiroFish-Standalone-Linux`
+
+            Os dados ficam em `~/MiroFishStandalone`. Arranca em modo demonstração (sem LLM); configure o modelo em **Definições**.
