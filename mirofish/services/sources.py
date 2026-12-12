@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..core import Core, Job
 from ..db import dumps, loads, new_id, now
 from ..textutil import as_list, as_str, clamp, truncate
-from ..web import Article, Fetcher, WebError, discover_feed, extract_article, fmt_date, parse_date, parse_feed
+from ..web import Article, FeedItem, Fetcher, WebError, discover_feed, extract_article, fmt_date, harvest_links, parse_date, parse_feed
 
 # ---------------------------------------------------------------------------
 # Predefinições
@@ -33,7 +33,7 @@ NEWS_PRESETS: List[Dict[str, str]] = [
     {"id": "verdade", "name": "@Verdade", "url": "https://verdade.co.mz/feed/", "region": "Moçambique", "lang": "pt"},
     {"id": "domingo", "name": "Jornal Domingo", "url": "https://jornaldomingo.co.mz/feed/", "region": "Moçambique", "lang": "pt"},
     {"id": "noticias", "name": "Jornal Notícias", "url": "https://www.jornalnoticias.co.mz/feed/", "region": "Moçambique", "lang": "pt"},
-    {"id": "folhamaputo", "name": "Folha de Maputo", "url": "https://www.folhademaputo.co.mz/feed/", "region": "Moçambique", "lang": "pt"},
+    {"id": "folhamaputo", "name": "Folha de Maputo", "url": "https://www.folhademaputo.co.mz/", "region": "Moçambique", "lang": "pt"},
     {"id": "clubmoz", "name": "Club of Mozambique", "url": "https://clubofmozambique.com/feed/", "region": "Moçambique", "lang": "en"},
     {"id": "zitamar", "name": "Zitamar News", "url": "https://www.zitamar.com/feed/", "region": "Moçambique", "lang": "en"},
     # Internacionais
@@ -204,6 +204,66 @@ def _resolve_feeds(spec: Dict[str, Any]) -> List[Tuple[str, str]]:
     return feeds
 
 
+def _wp_posts(f: Fetcher, root: str, limit: int) -> List[FeedItem]:
+    """Sites WordPress com o feed bloqueado: a API REST pública devolve as mesmas notícias."""
+    api = root.rstrip("/") + "/wp-json/wp/v2/posts"
+    if not f.allowed(api):
+        return []
+    data = f.get_json(api,
+                      {"per_page": min(limit, 50), "_fields": "date_gmt,link,title,excerpt"})
+    out = []
+    for p in data if isinstance(data, list) else []:
+        title = html.unescape(re.sub(r"<[^>]+>", "", ((p.get("title") or {}).get("rendered") or ""))).strip()
+        summary = html.unescape(re.sub(r"<[^>]+>", " ", ((p.get("excerpt") or {}).get("rendered") or "")))
+        out.append(FeedItem(title=title, link=p.get("link", ""), summary=re.sub(r"\s+", " ", summary).strip(),
+                            published=parse_date((p.get("date_gmt") or "") + ("Z" if p.get("date_gmt") else ""))))
+    return [i for i in out if i.link]
+
+
+def _read_feed_or_site(f: Fetcher, url: str, limit: int) -> Tuple[str, List[FeedItem], str]:
+    """Feed RSS → feed indicado pela página → API do WordPress → ligações da página inicial.
+
+    Devolve (título, notícias, nota sobre o caminho alternativo usado)."""
+    parts = urllib.parse.urlsplit(url)
+    root = f"{parts.scheme}://{parts.netloc}/"
+    first_error: Optional[Exception] = None
+    try:
+        resp = f.get(url)
+        if resp.status >= 400:
+            raise WebError(f"HTTP {resp.status}")
+        text = resp.text()
+        if re.search(r"<(rss|feed|rdf:RDF)\b", text[:2000], re.I):
+            title, items = parse_feed(text)
+            return title, items, ""
+        found = discover_feed(text, resp.url)
+        if found:
+            try:
+                title, items = parse_feed(f.get(found).text())
+                return title, items, ""
+            except Exception as exc:  # noqa: BLE001
+                first_error = exc
+        page_title = re.search(r"<title[^>]*>(.*?)</title>", text, re.S | re.I)
+        items = harvest_links(text, resp.url, limit)
+        if len(items) >= 3:
+            return (html.unescape(page_title.group(1)).strip() if page_title else ""), items, ""
+    except Exception as exc:  # noqa: BLE001
+        first_error = first_error or exc
+    try:
+        items = _wp_posts(f, root, limit)
+        if items:
+            return "", items, "feed RSS indisponível — usada a API pública do WordPress"
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        home = f.get(root)
+        items = harvest_links(home.text(), home.url, limit)
+        if len(items) >= 3:
+            return "", items, "feed RSS indisponível — usadas as ligações da página inicial"
+    except Exception:  # noqa: BLE001
+        pass
+    raise first_error or WebError("o endereço não é um feed RSS e a página não tem ligações para notícias")
+
+
 def collect_rss(spec: Dict[str, Any], settings: Dict[str, Any], progress: Progress = _noop) -> Tuple[str, List[str], Dict[str, Any]]:
     feeds = _resolve_feeds(spec)
     if not feeds:
@@ -219,16 +279,9 @@ def collect_rss(spec: Dict[str, Any], settings: Dict[str, Any], progress: Progre
         host = urllib.parse.urlsplit(url).netloc
         progress(100 * n / len(feeds), f"A ler o feed de {name or host}")
         try:
-            resp = f.get(url)
-            if resp.status >= 400:
-                raise WebError(f"HTTP {resp.status}")
-            text = resp.text()
-            if not re.search(r"<(rss|feed|rdf:RDF)\b", text[:2000], re.I):
-                found = discover_feed(text, resp.url)
-                if not found:
-                    raise WebError("o endereço não é um feed RSS e a página não indica nenhum")
-                text = f.get(found).text()
-            title, items = parse_feed(text)
+            title, items, via = _read_feed_or_site(f, url, limit)
+            if via:
+                errors.append(f"{name or host}: {via}")
             name = name or (title or host).strip()[:80]
             used.append(name)
             if since:
@@ -533,6 +586,36 @@ def collect_x(spec: Dict[str, Any], settings: Dict[str, Any], progress: Progress
 # ---------------------------------------------------------------------------
 
 
+REDDIT_HEADERS = {"User-Agent": "desktop:mirofish-standalone:1.1.1 (pesquisa de opinião; sem conta)"}
+
+
+def _reddit_rss(f: Fetcher, url: str, params: Dict[str, Any], sub: str, query: str, anon: "Anonymizer",
+                max_comments: int, progress: Progress) -> Tuple[str, List[str], Dict[str, Any]]:
+    resp = f.get(url + "?" + urllib.parse.urlencode(params), headers=REDDIT_HEADERS)
+    if resp.status >= 400:
+        raise WebError(f"HTTP {resp.status}")
+    _, entries = parse_feed(resp.text())
+    parts = [f"# Reddit — {('r/' + sub + ' ') if sub else ''}{('«' + query + '»') if query else ''} (feed RSS)"]
+    total = 0
+    for n, e in enumerate(entries):
+        progress(10 + 85 * n / max(1, len(entries)), f"Reddit: publicação {n + 1}/{len(entries)}")
+        text = re.sub(r"\s*submitted by\s.*$", "", e.summary, flags=re.S | re.I).strip()
+        block = [f"## {e.title}", f"{fmt_date(e.published)} · {anon(e.author.replace('/u/', ''))}", f"URL: {e.link}", "", truncate(text, 3000)]
+        if max_comments and e.link:
+            try:
+                cr = f.get(e.link.rstrip("/") + "/.rss?" + urllib.parse.urlencode({"limit": max_comments}), headers=REDDIT_HEADERS)
+                _, cs = parse_feed(cr.text())
+                comments = [f"- {anon(c.author.replace('/u/', ''))}: {truncate(c.summary, 800)}"
+                            for c in cs[1:max_comments + 1] if c.summary]
+                total += len(comments)
+                if comments:
+                    block += ["", "### Comentários", *comments]
+            except Exception:  # noqa: BLE001
+                pass
+        parts.append("\n".join(block))
+    return f"Reddit — {sub or query}", parts, {"errors": ["JSON recusado — usado o feed RSS (sem votos)"], "count": len(entries), "comments": total}
+
+
 def collect_reddit(spec: Dict[str, Any], settings: Dict[str, Any], progress: Progress = _noop, base: str = "https://www.reddit.com") -> Tuple[str, List[str], Dict[str, Any]]:
     query = as_str(spec.get("query"))
     sub = as_str(spec.get("subreddit")).replace("r/", "").strip("/")
@@ -553,9 +636,12 @@ def collect_reddit(spec: Dict[str, Any], settings: Dict[str, Any], progress: Pro
         url, params = f"{base}/search.json", {"q": query, "sort": "relevance", "t": t, "limit": max_posts}
     progress(5, "A pesquisar no Reddit…")
     try:
-        data = f.get_json(url, params)
+        data = f.get_json(url, params, headers=REDDIT_HEADERS)
     except WebError as exc:
-        raise SourceError(f"O Reddit recusou o pedido ({exc}). O acesso público é limitado; tente mais tarde ou use uma exportação CSV.")
+        try:  # o Reddit bloqueia muitas vezes o JSON sem conta; os feeds RSS continuam públicos
+            return _reddit_rss(f, url[:-5] + ".rss", params, sub, query, anon, max_comments, progress)
+        except Exception:  # noqa: BLE001
+            raise SourceError(f"O Reddit recusou o pedido ({exc}). O acesso público é limitado; tente mais tarde ou use uma exportação CSV.")
     posts = [c.get("data", {}) for c in (data.get("data") or {}).get("children", [])]
     parts = [f"# Reddit — {('r/' + sub + ' ') if sub else ''}{('«' + query + '»') if query else ''}"]
     total_comments = 0

@@ -63,6 +63,16 @@ GNEWS = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><ti
 <item><title>Clientes reagem aos preços - Carta de Moçambique</title><link>https://news.google.com/rss/articles/def</link>
 <pubDate>Sat, 12 Dec 2026 08:00:00 GMT</pubDate></item></channel></rss>"""
 
+SEM_RSS = """<html><head><title>Jornal Sem Feed</title></head><body>
+<nav><a href="/categoria/politica-nacional-e-internacional/">Política nacional e internacional do país</a><a href="/sobre">Sobre o jornal e a equipa</a></nav>
+<a href="/pt/noticias/nacional/operadora-anuncia-novos-precos-do-pacote/">Operadora anuncia novos preços do pacote</a>
+<a href="/pt/noticias/nacional/operadora-anuncia-novos-precos-do-pacote/"><img src="x.jpg"></a>
+<a href="/pt/noticias/economia/concorrente-lanca-tres-meses-gratis/">Concorrente lança três meses grátis para novos clientes</a>
+<a href="https://outro-site.co.mz/pt/noticias/nacional/um-artigo-de-outro-site/">Artigo de outro site que não deve entrar</a>
+<a href="/pt/noticias/nacional/reguladora-pede-explicacoes-a-operadora/">Reguladora pede explicações à operadora</a>
+<a href="/curto">Curto</a>
+</body></html>"""
+
 TELEGRAM = """<html><body>
 <div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message">
 <div class="tgme_widget_message_text js-message_text" dir="auto">Novos preços da TV entram em vigor<br/>no dia 1.</div>
@@ -102,13 +112,26 @@ def make_server(state: State):
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
             if path == "/robots.txt":
                 return self._send(200, "User-agent: *\nDisallow: /privado/\n", "text/plain")
+            if path == "/feed-partido/":
+                body = rss(base).replace("Resumo da promoção", "Resumo\x0b da <br> promoção")  # carácter ilegal + XML partido
+                return self._send(200, body, "application/rss+xml")
+            if path == "/feed-vt/":
+                return self._send(200, rss(base).replace("Resumo da promoção", "Resumo\x0bda promoção"), "application/rss+xml")
+            if path == "/feed-bloqueado/":
+                return self._send(403, "<h1>Forbidden</h1>")
+            if path == "/wp-json/wp/v2/posts":
+                return self._send(200, [{"date_gmt": "2026-12-11T18:01:40", "link": base + "/artigo-1",
+                                         "title": {"rendered": "Operadora anuncia &#8220;novos&#8221; preços"},
+                                         "excerpt": {"rendered": "<p>Resumo pela API.</p>"}}])
+            if path == "/sem-rss":
+                return self._send(200, SEM_RSS)
             if path == "/feed/":
                 return self._send(200, rss(base), "application/rss+xml; charset=utf-8")
             if path == "/atom.xml":
                 return self._send(200, ATOM, "application/atom+xml")
             if path == "/gnews":
                 return self._send(200, GNEWS, "application/rss+xml")
-            if path == "/artigo-1":
+            if path in ("/artigo-1", "/pt/noticias/nacional/operadora-anuncia-novos-precos-do-pacote/"):
                 return self._send(200, ARTICLE_WP)
             if path == "/artigo-2":
                 return self._send(200, ARTICLE_DIV, "text/html")
@@ -175,6 +198,17 @@ def make_server(state: State):
                                            {"id": "u2", "username": "jornal_oficial", "name": "Jornal Oficial", "verified": True, "public_metrics": {"followers_count": 90000}}]},
                     "meta": {"result_count": 2}})
             # Reddit
+            if path.startswith("/bloqueado/"):
+                if path.endswith(".json"):
+                    return self._send(403, "<h1>blocked</h1>")
+                if path == "/bloqueado/search.rss":
+                    return self._send(200, f"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>pesquisa</title>
+<entry><author><name>/u/redditor1</name></author><title>Preços da TV</title><link href="{base}/bloqueado/r/Mozambique/comments/abc/precos/"/>
+<updated>2026-12-11T10:00:00+00:00</updated><content type="html">&lt;div&gt;Alguém sabe?&lt;/div&gt; submitted by /u/redditor1</content></entry></feed>""", "application/atom+xml")
+                if path == "/bloqueado/r/Mozambique/comments/abc/precos/.rss":
+                    return self._send(200, """<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>c</title>
+<entry><author><name>/u/redditor1</name></author><title>Preços da TV</title><content type="html">post</content></entry>
+<entry><author><name>/u/redditor2</name></author><title>c</title><content type="html">&lt;p&gt;Está caríssimo.&lt;/p&gt;</content></entry></feed>""", "application/atom+xml")
             if path == "/search.json":
                 return self._send(200, {"data": {"children": [{"data": {"title": "Preços da TV em Moçambique", "subreddit": "Mozambique", "author": "redditor1",
                                                                           "score": 12, "num_comments": 1, "permalink": "/r/Mozambique/comments/abc/precos/",

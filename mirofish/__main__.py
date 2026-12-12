@@ -31,11 +31,40 @@ def _free_port(preferred: int, host: str) -> int:
     return 0
 
 
+_LOG = None
+
+
+def _diagnostics(home: Path) -> None:
+    """Regista erros fatais e excepções de fios em <dados>/erros.log (para diagnóstico)."""
+    global _LOG
+    import faulthandler
+    import traceback
+
+    try:
+        _LOG = open(home / "erros.log", "a", encoding="utf-8", buffering=1)
+        _LOG.write(f"\n=== {APP_NAME} {__version__} — arranque {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+        faulthandler.enable(_LOG, all_threads=True)
+    except OSError:
+        return
+    default = threading.excepthook
+
+    def hook(a):
+        try:
+            _LOG.write(f"[{time.strftime('%H:%M:%S')}] excepção no fio {getattr(a.thread, 'name', '?')}:\n")
+            traceback.print_exception(a.exc_type, a.exc_value, a.exc_traceback, file=_LOG)
+        except Exception:  # noqa: BLE001
+            pass
+        default(a)
+
+    threading.excepthook = hook
+
+
 def serve(args: argparse.Namespace) -> None:
     from .core import Core
     from .server import create_app
 
     core = Core(Path(args.home) if args.home else None)
+    _diagnostics(core.home)
     app = create_app(core)
     port = _free_port(args.port, args.host)
     url = f"http://127.0.0.1:{port}/"
@@ -111,6 +140,10 @@ def run_pipeline(args: argparse.Namespace, demo: bool = False) -> None:
 
 
 def main(argv=None) -> None:
+    try:  # pilha maior para os fios (no Windows a pilha por omissão é pequena)
+        threading.stack_size(16 * 1024 * 1024)
+    except (ValueError, RuntimeError):
+        pass
     if sys.platform == "win32":
         os.environ.setdefault("PYTHONIOENCODING", "utf-8")
         for stream in (sys.stdout, sys.stderr):

@@ -235,6 +235,23 @@ class Node:
     attrs: Dict[str, str]
     parent: Optional["Node"] = None
     children: List[Any] = field(default_factory=list)  # Node | str
+    depth: int = 0
+
+
+MAX_DEPTH = 100  # HTML real tem muitas etiquetas por fechar; acima disto o texto fica no nó actual
+INLINE_TAGS = {"a", "span", "b", "i", "em", "strong", "font", "u", "small", "big", "sup", "sub", "mark", "abbr", "cite",
+               "code", "s", "strike", "time", "label", "q", "ins", "del", "dfn", "kbd", "samp", "var", "tt", "nobr"}
+CLOSES_P = {"address", "article", "aside", "blockquote", "div", "dl", "fieldset", "figure", "footer", "h1", "h2", "h3", "h4",
+            "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre", "section", "table", "ul", "li", "dd", "dt"}
+_IMPLIED = {  # etiqueta nova → (etiquetas que fecha, fronteiras onde pára a procura)
+    "li": ({"li"}, {"ul", "ol", "menu"}),
+    "dt": ({"dt", "dd"}, {"dl"}), "dd": ({"dt", "dd"}, {"dl"}),
+    "tr": ({"tr", "td", "th"}, {"table", "tbody", "thead", "tfoot"}),
+    "td": ({"td", "th"}, {"tr", "table"}), "th": ({"td", "th"}, {"tr", "table"}),
+    "tbody": ({"thead", "tbody", "tfoot", "tr", "td", "th"}, {"table"}), "thead": ({"tbody", "tr", "td", "th"}, {"table"}),
+    "tfoot": ({"thead", "tbody", "tr", "td", "th"}, {"table"}),
+    "option": ({"option"}, {"select", "datalist"}),
+}
 
 
 class _TreeBuilder(HTMLParser):
@@ -250,6 +267,23 @@ class _TreeBuilder(HTMLParser):
         self.jsonld: List[str] = []
         self._in_jsonld = False
         self._skip = 0
+
+    def _close_implied(self, tag: str) -> None:
+        if tag in CLOSES_P:  # um bloco novo fecha o <p> aberto (atravessando etiquetas de texto)
+            n = self.cur
+            while n is not self.root and n.tag in INLINE_TAGS:
+                n = n.parent
+            if n.tag == "p":
+                self.cur = n.parent
+        rule = _IMPLIED.get(tag)
+        if rule:
+            closes, bounds = rule
+            n = self.cur
+            while n is not self.root and n.tag not in bounds:
+                if n.tag in closes:
+                    self.cur = n.parent
+                    break
+                n = n.parent
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
@@ -272,7 +306,10 @@ class _TreeBuilder(HTMLParser):
             if tag == "br":
                 self.cur.children.append("\n")
             return
-        node = Node(tag, a, self.cur)
+        self._close_implied(tag)
+        if self.cur.depth >= MAX_DEPTH and not (tag in PARA_TAGS and self.cur.depth == MAX_DEPTH):
+            return
+        node = Node(tag, a, self.cur, depth=self.cur.depth + 1)
         self.cur.children.append(node)
         self.cur = node
 
@@ -303,23 +340,37 @@ class _TreeBuilder(HTMLParser):
         self.cur.children.append(data)
 
 
-def _text(node: Node) -> str:
+def _parse_tree(html_text: str) -> _TreeBuilder:
+    tb = _TreeBuilder()
+    try:
+        tb.feed(html_text[:MAX_BYTES])
+        tb.close()
+    except Exception:  # noqa: BLE001 — HTML partido: fica o que foi lido
+        pass
+    return tb
+
+
+def _text(node: Node, skip_boiler: bool = False) -> str:
+    """Texto de um nó (iterativo: sem recursão, seguro com HTML muito aninhado)."""
     out: List[str] = []
-
-    def walk(n: Node):
-        for c in n.children:
-            if isinstance(c, str):
-                out.append(c)
-            else:
-                if c.tag in BLOCK_TAGS:
-                    out.append("\n")
-                walk(c)
-                if c.tag in BLOCK_TAGS:
-                    out.append("\n")
-
-    walk(node)
+    stack: List[Any] = [node]
+    first = True
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            out.append(item)
+            continue
+        if not first and (skip_boiler and _is_boiler(item)):
+            continue
+        block = (not first) and item.tag in BLOCK_TAGS
+        first = False
+        if block:
+            stack.append("\n")
+        stack.extend(reversed(item.children))
+        if block:
+            out.append("\n")
     txt = "".join(out)
-    txt = re.sub(r"[ \t ]+", " ", txt)
+    txt = re.sub(r"[ \t\u00a0]+", " ", txt)
     txt = re.sub(r"\s*\n\s*", "\n", txt)
     return txt.strip()
 
@@ -331,41 +382,106 @@ def _is_boiler(n: Node) -> bool:
     return bool(ident and BOILER_HINTS.search(ident) and not CONTENT_HINTS.search(n.attrs.get("id", "")))
 
 
-def _paragraph_text(n: Node) -> Tuple[str, int]:
-    """Texto dos parágrafos (p, h2-h4, li, blockquote) sob n, ignorando zonas acessórias."""
-    parts: List[str] = []
+PARA_TAGS = ("p", "blockquote", "h2", "h3", "h4", "li", "pre")
 
-    def walk(x: Node):
+
+def _paragraphs(root: Node) -> List[Tuple[Node, str]]:
+    """Parágrafos de primeiro nível (fora de zonas acessórias), por ordem do documento."""
+    out: List[Tuple[Node, str]] = []
+    stack: List[Node] = [root]
+    while stack:
+        n = stack.pop()
+        for c in reversed(n.children):
+            if not isinstance(c, Node) or _is_boiler(c):
+                continue
+            if c.tag in PARA_TAGS:
+                t = _text(c)
+                if len(t) >= 25 or (c.tag in ("h2", "h3", "h4") and t):
+                    out.append((c, t))
+            else:
+                stack.append(c)
+    # a pilha inverte a ordem entre ramos: repor a ordem do documento
+    order: Dict[int, int] = {}
+    stack2: List[Node] = [root]
+    i = 0
+    while stack2:
+        n = stack2.pop()
+        order[id(n)] = i
+        i += 1
+        stack2.extend(c for c in reversed(n.children) if isinstance(c, Node))
+    out.sort(key=lambda pt: order.get(id(pt[0]), 0))
+    return out
+
+
+def _link_chars(n: Node) -> int:
+    total = 0
+    stack: List[Node] = [n]
+    while stack:
+        x = stack.pop()
         for c in x.children:
             if isinstance(c, Node):
-                if _is_boiler(c):
-                    continue
-                if c.tag in ("p", "blockquote", "h2", "h3", "h4", "li", "pre"):
-                    t = _text(c)
-                    if len(t) >= 25 or c.tag in ("h2", "h3", "h4"):
-                        parts.append(("## " + t) if c.tag in ("h2", "h3") and len(t) < 160 else t)
+                if c.tag == "a":
+                    total += len(_text(c))
                 else:
-                    walk(c)
-
-    walk(n)
-    body = "\n\n".join(p for p in parts if p)
-    return body, sum(len(p) for p in parts if not p.startswith("## "))
+                    stack.append(c)
+    return total
 
 
-def _candidates(root: Node) -> List[Node]:
-    out = []
+def _format(pairs: List[Tuple[Node, str]]) -> str:
+    return "\n\n".join(("## " + t) if n.tag in ("h2", "h3") and len(t) < 160 else t for n, t in pairs)
 
-    def walk(n: Node):
-        for c in n.children:
-            if isinstance(c, Node):
-                if _is_boiler(c):
-                    continue
-                if c.tag in ("article", "main", "div", "section", "td"):
-                    out.append(c)
-                walk(c)
 
-    walk(root)
-    return out
+def _best_content(root: Node) -> str:
+    """Pontuação ao estilo «readability»: cada parágrafo dá pontos ao pai (inteiros) e ao avô (metade).
+    Escolhe o melhor contentor e junta os irmãos com conteúdo semelhante. Tempo linear."""
+    paras = _paragraphs(root)
+    body_paras = [(n, t) for n, t in paras if n.tag not in ("h2", "h3", "h4")]
+    if not body_paras:
+        return ""
+    scores: Dict[int, float] = {}
+    nodes: Dict[int, Node] = {}
+    kept: List[Tuple[Node, str]] = []
+    for n, t in paras:
+        if n.tag in ("h2", "h3", "h4"):
+            kept.append((n, t))
+            continue
+        links = _link_chars(n)
+        if links > 0.5 * len(t):  # listas de ligações (menus, «leia também»)
+            continue
+        kept.append((n, t))
+        pts = len(t) - links
+        for k, anc in enumerate((n.parent, n.parent.parent if n.parent else None)):
+            if anc is None:
+                break
+            nodes[id(anc)] = anc
+            scores[id(anc)] = scores.get(id(anc), 0.0) + pts / (1 + k)
+    if not scores:
+        return ""
+
+    def weight(nd: Node) -> float:
+        hint = nd.tag in ("article", "main") or bool(CONTENT_HINTS.search(nd.attrs.get("class", "") + " " + nd.attrs.get("id", "")))
+        return scores[id(nd)] * (1.25 if hint else 1.0)
+
+    best = max(nodes.values(), key=weight)
+    chosen = {id(best)}
+    if best.parent is not None:
+        limit = max(weight(best) * 0.2, 120)
+        for sib in best.parent.children:
+            if isinstance(sib, Node) and id(sib) in scores and weight(sib) >= limit:
+                chosen.add(id(sib))
+
+    def inside(n: Node) -> bool:
+        x: Optional[Node] = n
+        while x is not None:
+            if id(x) in chosen:
+                return True
+            x = x.parent
+        return False
+
+    picked = [(n, t) for n, t in kept if inside(n)]
+    while picked and picked[-1][0].tag in ("h2", "h3", "h4"):  # títulos soltos no fim (ex.: «Partilhe»)
+        picked.pop()
+    return _format(picked)
 
 
 @dataclass
@@ -412,12 +528,7 @@ def _jsonld_article(blocks: List[str]) -> Dict[str, Any]:
 
 
 def extract_article(html_text: str, url: str = "") -> Article:
-    tb = _TreeBuilder()
-    try:
-        tb.feed(html_text)
-        tb.close()
-    except Exception:
-        pass
+    tb = _parse_tree(html_text)
     meta = tb.meta
     ld = _jsonld_article(tb.jsonld)
     title = html.unescape(
@@ -437,19 +548,14 @@ def extract_article(html_text: str, url: str = "") -> Article:
     site = meta.get("og:site_name") or ((ld.get("publisher") or {}).get("name") if ld and isinstance(ld.get("publisher"), dict) else "") or ""
     description = html.unescape(meta.get("og:description") or meta.get("description") or "").strip()
 
-    body = ""
     ld_body = (ld.get("articleBody") or "") if ld else ""
-    best_len = 0
-    for cand in _candidates(tb.root):
-        txt, n = _paragraph_text(cand)
-        bonus = 1.25 if cand.tag in ("article", "main") or CONTENT_HINTS.search(cand.attrs.get("class", "") + cand.attrs.get("id", "")) else 1.0
-        score = n * bonus
-        if score > best_len:
-            best_len, body = score, txt
+    body = _best_content(tb.root)
     if ld_body and len(ld_body) > len(body) * 0.8:
         body = re.sub(r"\s*\n\s*", "\n\n", html.unescape(ld_body)).strip()
     if not body:
-        body, _ = _paragraph_text(tb.root)
+        body = _format(_paragraphs(tb.root))
+    if not body:  # páginas sem parágrafos (texto solto em <div>/<br>)
+        body = _text(tb.root, skip_boiler=True)
     paywalled = bool(ld and str(ld.get("isAccessibleForFree", "")).lower() in ("false", "0")) or (
         len(body) < 600 and bool(re.search(r"subscribe|assin(e|atura)|sign in to read|paywall", html_text[:200000], re.I)))
     return Article(url=url, title=title, text=body.strip(), published=published, author=str(author).strip(),
@@ -457,13 +563,7 @@ def extract_article(html_text: str, url: str = "") -> Article:
 
 
 def html_to_text(html_text: str) -> str:
-    tb = _TreeBuilder()
-    try:
-        tb.feed(html_text)
-        tb.close()
-    except Exception:
-        pass
-    return _text(tb.root)
+    return _text(_parse_tree(html_text).root)
 
 
 # ---------------------------------------------------------------------------
@@ -488,9 +588,14 @@ def _strip_ns(tag: str) -> str:
 def parse_feed(xml_text: str) -> Tuple[str, List[FeedItem]]:
     xml_text = re.sub(r"^﻿", "", xml_text.strip())
     xml_text = re.sub(r"&(?!(?:[a-zA-Z]+|#\d+|#x[0-9a-fA-F]+);)", "&amp;", xml_text)
+    xml_text = _XML_ILLEGAL.sub(" ", xml_text)  # ex.: \x0b colado do Word em feeds WordPress
     try:
         root = ET.fromstring(xml_text.encode("utf-8"))
     except ET.ParseError as exc:
+        items = _parse_feed_loose(xml_text)
+        if items:
+            m = re.search(r"<title[^>]*>(.*?)</title>", xml_text, re.S | re.I)
+            return (_cdata(m.group(1)) if m else ""), items
         raise WebError(f"O endereço não devolveu um feed RSS/Atom válido ({exc}).")
     feed_title = ""
     items: List[FeedItem] = []
@@ -528,6 +633,70 @@ def parse_feed(xml_text: str) -> Tuple[str, List[FeedItem]]:
             author=d.get("author", ""),
         ))
     return feed_title, items
+
+
+_XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]|&#(?:x0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));")
+
+
+def _cdata(s: str) -> str:
+    s = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", s or "", flags=re.S).strip()
+    return html_to_text(s) if "<" in s else html.unescape(s)
+
+
+def _parse_feed_loose(xml_text: str) -> List[FeedItem]:
+    """Leitura tolerante (por expressões regulares) de feeds com XML partido."""
+    items: List[FeedItem] = []
+    for m in re.finditer(r"<(item|entry)\b[^>]*>(.*?)</\1>", xml_text, re.S | re.I):
+        body = m.group(2)
+
+        def tag(*names: str) -> str:
+            for n in names:
+                t = re.search(rf"<{n}\b[^>]*>(.*?)</{n}>", body, re.S | re.I)
+                if t and t.group(1).strip():
+                    return t.group(1)
+            return ""
+
+        link = _cdata(tag("link"))
+        if not link:
+            h = re.search(r"<link\b[^>]*href=[\"']([^\"']+)", body, re.I)
+            link = html.unescape(h.group(1)) if h else _cdata(tag("guid", "id"))
+        items.append(FeedItem(
+            title=_cdata(tag("title")), link=link.strip(),
+            published=parse_date(_cdata(tag("pubDate", "published", "updated", "dc:date"))),
+            summary=_cdata(tag("content:encoded", "content", "description", "summary")),
+            source=_cdata(tag("source")), author=_cdata(tag("dc:creator", "author")),
+        ))
+    return [i for i in items if i.title or i.link]
+
+
+_SKIP_PATH = re.compile(r"/(tag|tags|categoria|category|categorias|autor|author|page|pagina|login|wp-login|contacto|contactos|sobre|about|privacy|"
+                        r"privacidade|termos|search|pesquisa|feed|wp-content|cdn-cgi)(/|$)|\.(jpg|jpeg|png|gif|pdf|mp3|mp4|zip)$", re.I)
+
+
+def harvest_links(html_text: str, base_url: str, limit: int = 30) -> List[FeedItem]:
+    """Páginas sem RSS: ligações para artigos do mesmo site (título longo, endereço com «slug»)."""
+    host = urllib.parse.urlsplit(base_url).netloc.lower().removeprefix("www.")
+    seen, out = set(), []
+    for m in re.finditer(r"<a\b[^>]*href=[\"']([^\"'#]+)[\"'][^>]*>(.*?)</a>", html_text, re.S | re.I):
+        url = urllib.parse.urljoin(base_url, html.unescape(m.group(1).strip()))
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or parts.netloc.lower().removeprefix("www.") != host:
+            continue
+        path = parts.path
+        slug = path.rstrip("/").rsplit("/", 1)[-1]
+        if _SKIP_PATH.search(path) or (slug.count("-") < 3 and not re.search(r"\d{4,}", path)):
+            continue
+        title = re.sub(r"\s+", " ", html_to_text(m.group(2))).strip()
+        if len(title) < 25 or len(title) > 300:
+            continue
+        key = parts.netloc.lower() + path.rstrip("/")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(FeedItem(title=title, link=url, published=None, summary=""))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def discover_feed(html_text: str, base_url: str) -> Optional[str]:

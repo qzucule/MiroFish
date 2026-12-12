@@ -31,6 +31,38 @@ def test_extract_article_removes_boilerplate():
         assert junk not in a.text
 
 
+def test_extraction_survives_messy_html():
+    import threading
+    import time
+
+    from mirofish.web import html_to_text
+
+    para = "Parágrafo com texto suficiente para contar como conteúdo da notícia publicada hoje"
+    pages = {
+        "p": "<html><body><nav><a href='/'>Início</a></nav>" + "".join(f"<p>{para} {i}" for i in range(3000)) + "</body></html>",
+        "font": "<html><body><div>" + "<font>texto curto " * 3000 + "</div></body></html>",
+        "div": "<html><body>" + f"<div><p>{para}</p>" * 2500 + "</div>" * 2500 + "</body></html>",
+        "li": "<ul>" + "<li>item de lista sem fecho nenhum aqui" * 3000 + "</ul>",
+        "spread": "<html><body>" + f"<div class='bloco'><p>{para}</p></div>" * 400 + "</body></html>",
+    }
+    out = {}
+
+    def run():
+        for k, h in pages.items():
+            t0 = time.time()
+            out[k] = (len(extract_article(h, "https://x/").text), time.time() - t0)
+        out["summary"] = html_to_text("<p>a" * 5000)
+
+    th = threading.Thread(target=run)
+    th.start()
+    th.join(60)
+    assert not th.is_alive()
+    assert out["p"][0] > 200_000 and "Início" not in extract_article(pages["p"]).text
+    assert out["font"][0] > 30_000 and out["div"][0] > 150_000 and out["li"][0] > 0
+    assert out["spread"][0] > 30_000  # conteúdo repartido por blocos irmãos
+    assert all(v[1] < 10 for k, v in out.items() if k != "summary") and out["summary"].startswith("a")
+
+
 def test_parse_rss_and_atom(web):
     _, base = web
     from fake_web import rss
@@ -61,6 +93,22 @@ def test_rss_collection_with_full_text_and_period(web):
     assert "Carlos Mabote" in text and "Lúcia Matsinhe" in text and "antiga" not in text
     _, blocks_kw, info_kw = sources.collect_rss({"feeds": base + "/feed/", "days": 0, "keyword": "promoção", "full_text": False}, SETTINGS)
     assert info_kw["count"] == 1
+
+
+def test_resilient_feeds(web):
+    _, base = web
+    for path in ("/feed-vt/", "/feed-partido/"):
+        title, blocks, info = sources.collect_rss({"feeds": base + path, "days": 0, "full_text": False}, SETTINGS)
+        assert info["count"] == 3 and not info["errors"], path
+        assert "Concorrente responde & lança promoção" in blocks[0] and "Ana Repórter" in blocks[0]
+    title, blocks, info = sources.collect_rss({"feeds": base + "/feed-bloqueado/", "days": 30, "full_text": False}, SETTINGS)
+    assert info["count"] == 1 and "WordPress" in info["errors"][0]
+    assert "Operadora anuncia “novos” preços" in blocks[0] and "Resumo pela API." in blocks[0] and "2026-12-11" in blocks[0]
+    title, blocks, info = sources.collect_rss({"feeds": base + "/sem-rss", "days": 7, "full_text": True}, SETTINGS)
+    assert title == "Jornais — Jornal Sem Feed" and info["count"] == 3
+    text = blocks[0]
+    assert "Carlos Mabote" in text  # texto completo lido do artigo (404 nos outros fica só o título)
+    assert "outro site" not in text and "Política nacional" not in text and "Sobre o jornal" not in text
 
 
 def test_urls_and_feed_discovery(web):
@@ -116,6 +164,9 @@ def test_reddit_and_telegram(web):
     _, base = web
     title, blocks, info = sources.collect_reddit({"query": "TV Moçambique"}, SETTINGS, base=base)
     assert info["count"] == 1 and info["comments"] == 1 and "Está caríssimo" in blocks[1] and "redditor2" not in blocks[1]
+    title, blocks, info = sources.collect_reddit({"query": "TV"}, SETTINGS, base=base + "/bloqueado")
+    assert info["count"] == 1 and info["comments"] == 1 and "RSS" in info["errors"][0]
+    assert "Alguém sabe?" in blocks[1] and "submitted" not in blocks[1] and "Está caríssimo" in blocks[1] and "redditor2" not in blocks[1]
     title, blocks, info = sources.collect_telegram({"channels": "@canal_teste", "days": 0}, SETTINGS, base=base)
     assert info["count"] == 2 and "entram em vigor\nno dia 1" in blocks[0] and "1.2K visualizações" in blocks[0]
     _, blocks7, info7 = sources.collect_telegram({"channels": "canal_teste", "days": 30}, SETTINGS, base=base)
