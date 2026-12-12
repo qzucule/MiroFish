@@ -24,9 +24,10 @@ def create_project(core: Core, name: str, requirement: str, files: Iterable[Tupl
 def add_documents(core: Core, project_id: str, files: Iterable[Tuple[str, bytes]] = (), text: str = "") -> List[Dict[str, Any]]:
     added = []
     errors = []
+    anonymize = bool(core.settings.get("anonymize_authors", True))
     for filename, data in files:
         try:
-            content = parse_bytes(filename, data)
+            content = parse_bytes(filename, data, anonymize=anonymize)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{filename}: {exc}")
             continue
@@ -57,12 +58,17 @@ def get_project(core: Core, project_id: str) -> Optional[Dict[str, Any]]:
         return None
     p["ontology"] = loads(p.pop("ontology_json"), None)
     p["documents"] = core.db.query(
-        "SELECT id, filename, chars, created_at FROM documents WHERE project_id=? ORDER BY created_at", (project_id,)
+        "SELECT id, filename, chars, created_at, source_json FROM documents WHERE project_id=? ORDER BY created_at", (project_id,)
     )
+    for d in p["documents"]:
+        d["source"] = loads(d.pop("source_json"), None)
     p["stats"] = {
         "entities": core.db.scalar("SELECT COUNT(*) FROM entities WHERE project_id=? AND origin='document'", (project_id,), 0),
         "relations": core.db.scalar("SELECT COUNT(*) FROM relations WHERE project_id=? AND origin='document'", (project_id,), 0),
         "chunks": core.db.scalar("SELECT COUNT(*) FROM chunks WHERE project_id=?", (project_id,), 0),
+        "pending_documents": core.db.scalar(
+            "SELECT COUNT(*) FROM documents d WHERE d.project_id=? AND NOT EXISTS "
+            "(SELECT 1 FROM chunks c WHERE c.document_id=d.id AND c.extracted=1)", (project_id,), 0),
         "simulations": core.db.scalar("SELECT COUNT(*) FROM simulations WHERE project_id=?", (project_id,), 0),
     }
     p["simulations"] = core.db.query(

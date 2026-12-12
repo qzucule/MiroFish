@@ -291,7 +291,15 @@ class Database:
         with self._write_lock:
             conn = self.conn()
             conn.executescript(SCHEMA)
+            self._migrate(conn)
             conn.commit()
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Migrações aditivas para bases de dados de versões anteriores."""
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+        if "source_json" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN source_json TEXT")
 
     def conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)

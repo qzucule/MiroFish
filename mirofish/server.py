@@ -10,12 +10,13 @@ from typing import Any, Dict
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from . import APP_NAME, __version__
-from .config import CONTENT_LANGUAGES, PROVIDER_PRESETS, static_dir
+from .config import CONTENT_LANGUAGES, PROVIDER_PRESETS, SECRET_KEYS, static_dir
 from .core import Core
 from .db import loads
 from .llm import LLMClient
 from .parsing import SUPPORTED_EXTENSIONS
-from .services import environment, graph, interact, projects, report, simulation
+from .services import environment, graph, interact, projects, report, simulation, sources
+from .web import WebError
 
 
 def create_app(core: Core) -> Flask:
@@ -92,7 +93,7 @@ def create_app(core: Core) -> Flask:
         values = core.settings.all()
         incoming = body()
         for k, v in incoming.items():
-            if k == "api_key" and isinstance(v, str) and v.startswith("••"):
+            if k in SECRET_KEYS and isinstance(v, str) and v.startswith("••"):
                 continue
             values[k] = v
         values["max_retries"] = 0
@@ -134,6 +135,7 @@ def create_app(core: Core) -> Flask:
         if not p:
             abort(404)
         p["graph_job"] = core.jobs.latest("graph", pid)
+        p["collect_job"] = core.jobs.latest("collect", pid)
         return ok(p)
 
     @app.patch("/api/projects/<pid>")
@@ -163,6 +165,35 @@ def create_app(core: Core) -> Flask:
         if not d:
             abort(404)
         return ok(d)
+
+    # ------------------------------------------------------------------ fontes web
+    @app.get("/api/sources/meta")
+    def sources_meta():
+        s = core.settings.all()
+        return ok({
+            "presets": sources.NEWS_PRESETS,
+            "editions": {k: v[3] for k, v in sources.GOOGLE_NEWS_EDITIONS.items()},
+            "kinds": sources.KIND_LABELS,
+            "keys": {"youtube": bool(s.get("youtube_api_key")), "facebook": bool(s.get("facebook_token")),
+                     "x": bool(s.get("x_bearer_token"))},
+        })
+
+    @app.post("/api/sources/preview")
+    def sources_preview():
+        try:
+            return ok(sources.preview(core, body()))
+        except (sources.SourceError, WebError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.post("/api/projects/<pid>/sources/collect")
+    def sources_collect(pid):
+        if not core.db.one("SELECT id FROM projects WHERE id=?", (pid,)):
+            abort(404)
+        spec = body()
+        if spec.get("kind") not in sources.COLLECTORS:
+            raise ValueError("Tipo de fonte desconhecido.")
+        job_id = core.jobs.start("collect", pid, sources.run_collection, core, pid, spec)
+        return ok({"job_id": job_id})
 
     # ------------------------------------------------------------------ grafo
     @app.post("/api/projects/<pid>/graph/build")

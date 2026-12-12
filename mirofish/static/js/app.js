@@ -296,13 +296,17 @@ async function viewGraph(main, ctx) {
     <div>
       <section class="panel">
         <div class="panel-head"><h3>${t('graph.docs')}</h3><span class="spacer"></span>
-          <button class="btn ghost small" id="addfiles">${t('graph.add')}</button><input type="file" id="morefiles" multiple hidden accept="${state.meta.extensions.join(',')}"></div>
-        <ul class="filelist">${project.documents.map((d) => `<li><span class="grow"><a href="#" data-doc="${d.id}">${esc(d.filename)}</a></span><small class="muted">${num(d.chars)} ${t('chars')}</small><button class="btn link small" data-deldoc="${d.id}">${t('remove')}</button></li>`).join('')}</ul>
+          <button class="btn ghost small" id="addfiles">${t('graph.add')}</button><input type="file" id="morefiles" multiple hidden accept="${state.meta.extensions.join(',')}">
+          <button class="btn small" id="addweb">${t('web.collect')}</button></div>
+        <ul class="filelist">${project.documents.map((d) => `<li><span class="grow"><a href="#" data-doc="${d.id}">${esc(d.filename)}</a>${d.source ? ` <span class="chip" title="${esc((d.source.errors || []).join('; '))}">${esc(t('web.kind.' + d.source.kind))}</span>` : ''}</span><small class="muted">${num(d.chars)} ${t('chars')}</small><button class="btn link small" data-deldoc="${d.id}">${t('remove')}</button></li>`).join('')}</ul>
+        ${jobLine(project.collect_job && project.collect_job.status === 'running' ? project.collect_job : (project.collect_job && project.collect_job.status === 'error' ? project.collect_job : null), 'cjob')}
       </section>
       <section class="panel">
         <div class="panel-head"><h3>${t('graph.build')}</h3></div>
         <p class="small ink2">${t('graph.build_help')}</p>
-        <div class="row"><button class="btn" id="build">${hasGraph ? t('graph.rebuild') : t('graph.build_btn')}</button>
+        ${hasGraph && project.stats.pending_documents ? `<div class="notice info">${t('graph.pending', { n: project.stats.pending_documents })}</div>` : ''}
+        <div class="row">${hasGraph && project.stats.pending_documents ? `<button class="btn" id="update">${t('graph.update')}</button>` : ''}
+          <button class="btn${hasGraph && project.stats.pending_documents ? ' ghost' : ''}" id="build">${hasGraph ? t('graph.rebuild') : t('graph.build_btn')}</button>
           ${hasGraph ? `<a class="btn ghost" href="${href(ctx, 'env', sims[0]?.id)}">${t('graph.next')}</a>` : ''}</div>
         ${jobLine(job)}
       </section>
@@ -396,12 +400,111 @@ async function viewGraph(main, ctx) {
       follow(r.job_id);
     }, $('#build'));
   };
+  if ($('#update')) $('#update').onclick = () => guard(async () => {
+    const r = await post(`/projects/${ctx.pid}/graph/build`, { rebuild: false });
+    $('#update').disabled = true;
+    $('#build').disabled = true;
+    follow(r.job_id);
+  }, $('#update'));
+  $('#addweb').onclick = () => sourcesModal(ctx, (jobId) => followCollect(jobId));
+  const followCollect = (jobId) => {
+    updateJobLine({ status: 'running', progress: 0, message: t('web.started') }, 'cjob');
+    watch(jobId, (j) => updateJobLine(j, 'cjob')).then((j) => {
+      if (j.status === 'done') {
+        const r = j.result || {};
+        toast(t('web.done', { n: r.count || 0, title: r.title || '' }) + ((r.errors || []).length ? ' ' + t('web.with_errors', { n: r.errors.length }) : ''));
+        route();
+      } else updateJobLine(j, 'cjob');
+    });
+  };
+  const cj = project.collect_job;
+  if (cj && cj.status === 'running') followCollect(cj.id);
   if (job && job.status === 'running') {
     $('#build').disabled = true;
     follow(job.id);
     every(4000, () => loadGraph().catch(() => {}));
   }
   await loadGraph();
+}
+
+// ------------------------------------------------------------------ fontes web
+const SOURCE_FORMS = {
+  rss: [['presets'], ['feeds', 'textarea'], ['keyword', 'text'], ['days', 'number', 7], ['max_items', 'number', 15], ['full_text', 'check', true]],
+  urls: [['urls', 'textarea'], ['follow_feeds', 'check', true]],
+  google_news: [['query', 'text'], ['edition', 'edition'], ['days', 'number', 7], ['max_items', 'number', 40]],
+  youtube: [['query', 'text'], ['videos', 'textarea'], ['days', 'number', 30], ['region', 'text', 'MZ'], ['language', 'text', 'pt'], ['max_videos', 'number', 5], ['max_comments', 'number', 100]],
+  facebook: [['page', 'text'], ['days', 'number', 30], ['max_posts', 'number', 20], ['max_comments', 'number', 50]],
+  instagram: [['account', 'text'], ['days', 'number', 30], ['max_posts', 'number', 20], ['max_comments', 'number', 50]],
+  x: [['query', 'text'], ['max_posts', 'number', 100]],
+  reddit: [['query', 'text'], ['subreddit', 'text'], ['days', 'number', 30], ['max_posts', 'number', 15], ['max_comments', 'number', 20]],
+  telegram: [['channels', 'textarea'], ['days', 'number', 7]],
+};
+const SOURCE_KEY = { youtube: 'youtube', facebook: 'facebook', instagram: 'facebook', x: 'x' };
+
+async function sourcesModal(ctx, onStarted) {
+  const meta = await get('/sources/meta');
+  let kind = 'rss';
+  const tabs = Object.keys(SOURCE_FORMS);
+  const field = (k, [name, type, def]) => {
+    const id = `sf-${k}-${name}`;
+    const label = `<label for="${id}">${t('web.f.' + name)}</label>`;
+    const hint = t('web.h.' + k + '.' + name) !== 'web.h.' + k + '.' + name ? `<div class="hint">${t('web.h.' + k + '.' + name)}</div>` : '';
+    if (type === 'textarea') return `<div class="field">${label}<textarea id="${id}" rows="3" placeholder="${esc(t('web.ph.' + name))}"></textarea>${hint}</div>`;
+    if (type === 'check') return `<div class="field"><label class="check"><input type="checkbox" id="${id}" ${def ? 'checked' : ''}> ${t('web.f.' + name)}</label>${hint}</div>`;
+    if (type === 'number') return `<div class="field">${label}<input type="number" id="${id}" min="0" value="${def}">${hint}</div>`;
+    if (type === 'edition') return `<div class="field">${label}<select id="${id}">${Object.entries(meta.editions).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select></div>`;
+    if (name === 'presets') {
+      const groups = {};
+      meta.presets.forEach((p) => (groups[p.region] = groups[p.region] || []).push(p));
+      return `<div class="field"><label>${t('web.f.presets')}</label>${Object.entries(groups).map(([g, ps]) => `<div class="small muted" style="margin-top:6px">${esc(g)}</div><div>${ps.map((p) => `<label class="check"><input type="checkbox" class="sf-preset" value="${p.id}"> ${esc(p.name)}</label>`).join('')}</div>`).join('')}</div>`;
+    }
+    return `<div class="field">${label}<input type="text" id="${id}" value="${esc(def || '')}" placeholder="${esc(t('web.ph.' + name) !== 'web.ph.' + name ? t('web.ph.' + name) : '')}">${hint}</div>`;
+  };
+  const render = (el) => {
+    const keyName = SOURCE_KEY[kind];
+    const missing = keyName && !meta.keys[keyName];
+    el.innerHTML = `
+      <h3 style="padding-right:80px">${t('web.title')}</h3>
+      <p class="small ink2">${t('web.lead')}</p>
+      <div class="tabs" role="tablist" style="flex-wrap:wrap">${tabs.map((k) => `<button role="tab" data-kind="${k}" class="${k === kind ? 'active' : ''}">${t('web.kind.' + k)}</button>`).join('')}</div>
+      <p class="small ink2">${t('web.about.' + kind)}</p>
+      ${missing ? `<div class="notice">${t('web.missing_key')} <a href="#/settings" data-close>${t('nav.settings')}</a></div>` : ''}
+      <div id="sform">${SOURCE_FORMS[kind].map((f) => field(kind, f)).join('')}</div>
+      <div class="row"><button class="btn" id="sgo" ${missing ? 'disabled' : ''}>${t('web.collect_btn')}</button>
+        <button class="btn ghost" id="stest" ${missing ? 'disabled' : ''}>${t('web.test')}</button><span id="sstat" class="small"></span></div>
+      <pre id="sprev" class="hidden" style="white-space:pre-wrap;font-family:var(--sans);font-size:13px;background:var(--chart);padding:10px;border-radius:4px;max-height:280px;overflow:auto;margin-top:12px"></pre>
+      <p class="small muted" style="margin-top:12px">${t('web.legal')}</p>`;
+    $$('[data-kind]', el).forEach((b) => b.onclick = () => { kind = b.dataset.kind; render(el); });
+    const read = () => {
+      const spec = { kind };
+      SOURCE_FORMS[kind].forEach(([name, type]) => {
+        if (name === 'presets') { spec.presets = $$('.sf-preset:checked', el).map((c) => c.value); return; }
+        const inp = $(`#sf-${kind}-${name}`, el);
+        if (!inp) return;
+        spec[name] = type === 'check' ? inp.checked : type === 'number' ? Number(inp.value) : inp.value;
+      });
+      return spec;
+    };
+    $('#stest', el).onclick = () => guard(async () => {
+      $('#sstat', el).innerHTML = '<span class="spin"></span>';
+      try {
+        const r = await post('/sources/preview', read());
+        $('#sstat', el).innerHTML = `<span style="color:var(--support)">${t('web.test_ok', { n: r.count })}</span>` + ((r.errors || []).length ? ` <span style="color:var(--alert)">${esc(r.errors.join('; '))}</span>` : '');
+        const pre = $('#sprev', el);
+        pre.textContent = r.sample || '';
+        pre.classList.toggle('hidden', !r.sample);
+      } catch (e) {
+        $('#sstat', el).innerHTML = `<span style="color:var(--alert)">${esc(e.message)}</span>`;
+      }
+    }, $('#stest', el));
+    $('#sgo', el).onclick = () => guard(async () => {
+      const r = await post(`/projects/${ctx.pid}/sources/collect`, read());
+      closeIt();
+      onStarted(r.job_id);
+    }, $('#sgo', el));
+  };
+  let closeIt = () => {};
+  modal('<div id="srcbox"></div>', (el, close) => { closeIt = close; render($('#srcbox', el)); });
 }
 
 // ------------------------------------------------------------------ passo 2: ambiente
@@ -892,6 +995,20 @@ async function viewSettings() {
       </div>
     </section>
     <section class="panel">
+      <h3>${t('set.sources')}</h3>
+      <p class="small ink2">${t('set.sources_help')}</p>
+      <div class="grid2">
+        ${[['youtube_api_key', 'password'], ['facebook_token', 'password'], ['x_bearer_token', 'password'], ['facebook_api_version', 'text'], ['instagram_user_id', 'text'], ['web_user_agent', 'text']].map(([k, tp]) => `
+          <div class="field"><label for="s-${k}">${t('set.' + k)}</label>
+            <input type="${tp}" id="s-${k}" autocomplete="off" ${tp === 'password' ? `placeholder="${s['has_' + k] ? esc(s[k]) : t('set.key_ph')}"` : `value="${esc(s[k] || '')}"`}>
+            <div class="hint">${t('set.' + k + '_hint')}</div></div>`).join('')}
+        <div class="field"><label for="s-web_max_items">${t('set.web_max_items')}</label><input type="number" id="s-web_max_items" min="1" max="500" value="${s.web_max_items}"></div>
+        <div class="field"><label class="check"><input type="checkbox" id="s-respect_robots" ${s.respect_robots ? 'checked' : ''}> ${t('set.respect_robots')}</label>
+          <label class="check"><input type="checkbox" id="s-anonymize_authors" ${s.anonymize_authors ? 'checked' : ''}> ${t('set.anonymize_authors')}</label>
+          <div class="hint">${t('set.anonymize_hint')}</div></div>
+      </div>
+    </section>
+    <section class="panel">
       <h3>${t('set.usage')}</h3>
       <div class="stat-row"><div class="stat"><b>${num(meta.usage.calls)}</b><span>${t('set.calls')}</span></div>
         <div class="stat"><b>${num(meta.usage.prompt_tokens)}</b><span>${t('set.ptok')}</span></div>
@@ -918,8 +1035,12 @@ async function viewSettings() {
       content_language: $('#s-clang').value, ui_language: $('#s-ulang').value };
     const key = $('#s-key').value.trim();
     if (key) v.api_key = key;
-    ['temperature', 'concurrency', 'agents_batch', 'feed_size', 'timeout', 'max_retries', 'max_agents', 'crowd_agents', 'max_rounds', 'chunk_size', 'max_chunks', 'report_max_tool_calls', 'report_max_sections']
+    ['temperature', 'concurrency', 'agents_batch', 'feed_size', 'timeout', 'max_retries', 'max_agents', 'crowd_agents', 'max_rounds', 'chunk_size', 'max_chunks', 'report_max_tool_calls', 'report_max_sections', 'web_max_items']
       .forEach((k) => { v[k] = Number($('#s-' + k).value); });
+    ['youtube_api_key', 'facebook_token', 'x_bearer_token'].forEach((k) => { const x = $('#s-' + k).value.trim(); if (x) v[k] = x; });
+    ['facebook_api_version', 'instagram_user_id', 'web_user_agent'].forEach((k) => { v[k] = $('#s-' + k).value.trim(); });
+    v.respect_robots = $('#s-respect_robots').checked;
+    v.anonymize_authors = $('#s-anonymize_authors').checked;
     return v;
   };
   $('#s-save').onclick = () => guard(async () => {

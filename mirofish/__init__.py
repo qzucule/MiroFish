@@ -5,5 +5,5 @@ grafo de conhecimento local, geração de agentes, simulação social
 dual-plataforma, ReportAgent e interacção com o mundo simulado.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 APP_NAME = "MiroFish Standalone"

@@ -58,7 +58,9 @@ navegador ──HTTP (127.0.0.1:5001)──► Waitress/Flask  mirofish/server.p
      core.py: Core = { Settings (settings.json), Database (SQLite WAL), JobManager (threads), llm() }
      llm.py:  cliente OpenAI-compatível (urllib, sem dependências)  ·  mock_llm.py: motor de demonstração
      prompts.py: todos os prompts de sistema  ·  textutil.py: normalização, BM25, segmentação, JSON robusto
-     parsing.py: PDF (pypdf), Word (zip/XML), Excel (openpyxl), CSV/TXT/MD/HTML/JSON
+     parsing.py: PDF (pypdf), Word (zip/XML), Excel (openpyxl), CSV/TXT/MD/HTML/JSON,
+                 PowerPoint, ODT, EPUB, e-mails .eml/.mbox/.msg (olefile), CSV de redes sociais
+     web.py + services/sources.py: recolha web (v1.1)
 ```
 
 **Princípios:**
@@ -256,7 +258,7 @@ Serve para conhecer o fluxo, testar e validar a instalação — o texto não te
 | CI | `.github/workflows/ci.yml` — testes em Ubuntu e Windows, Python 3.11 e 3.12 |
 | Executáveis | `.github/workflows/release.yml` — Windows, macOS e Linux; corre os testes, constrói, **verifica o executável** (`--version` + `demo`) e, numa etiqueta `vX.Y.Z`, publica uma Release |
 
-## 9. Testes (17, todos a passar)
+## 9. Testes (33, todos a passar)
 
 - `test_textutil.py` — JSON robusto, segmentação, BM25, normalização, palavras-chave com acentos.
 - `test_parsing.py` — Word, Excel, codificações (cp1252, BOM), HTML, formatos não suportados.
@@ -265,6 +267,12 @@ Serve para conhecer o fluxo, testar e validar a instalação — o texto não te
 - `test_llm_path.py` — cliente contra servidor OpenAI falso (cabeçalho de autorização, fallback sem modo JSON, recuperação de 500)
   e **pipeline completo por HTTP** com respostas embrulhadas em `<think>`/blocos de código, sinónimos de acções, ids inválidos,
   orçamento de rondas.
+- `test_sources.py` (v1.1) — extracção de artigos sem lixo (menus, partilhas, rodapés, scripts), RSS/Atom, robots.txt,
+  codificação cp1252, período e filtro por palavra, descoberta de feeds, Google Notícias, YouTube (paginação, comentários
+  desactivados), Facebook (paginação, página não anonimizada), Instagram, X (erro 402 de créditos), Reddit, Telegram e a
+  tarefa de recolha → documento → actualização incremental do grafo. Tudo contra um servidor local que imita os sites e as APIs.
+- `test_parsing_extra.py` (v1.1) — EPUB (ordem da *spine*), .eml/.mbox (MIME, assunto codificado, anexos), .msg (fluxos OLE,
+  data FILETIME), PowerPoint (ordem numérica dos diapositivos), ODT, CSV/Excel de redes sociais (anonimização, tabela comum intacta).
 - `test_api.py` — API como a interface a usa (multipart, tarefas, grafo, simulação, feed, exportação ZIP, relatório md/html, chat,
   entrevistas, apagar), máscara da chave de API, erros legíveis.
 
@@ -277,7 +285,7 @@ e PT/EN, executável Linux construído e testado (`--version`, `demo`, servidor 
   com histórico próprio (não mistura com o código original; o ramo `main` do fork não foi alterado). O fork é **público**.
 - **Executáveis:** <https://github.com/qzucule/MiroFish/releases/tag/v1.0.0> — Release `v1.0.0` com
   `MiroFish-Standalone-Windows.exe` (~15,6 MB), `MiroFish-Standalone-macOS` (~14,3 MB) e `MiroFish-Standalone-Linux` (~30 MB).
-  Gerados pelo workflow *Executáveis*, que em cada sistema corre os 17 testes, constrói o executável e **verifica-o**
+  Gerados pelo workflow *Executáveis*, que em cada sistema corre todos os testes, constrói o executável e **verifica-o**
   (`--version` e pipeline `demo` completo) antes de publicar. O workflow *Testes* corre em Ubuntu e Windows com Python 3.11 e 3.12.
 - **Porquê um ramo no fork:** a integração GitHub da sessão não pode criar repositórios novos (`403 Resource not accessible by integration`)
   nem enviar etiquetas; o fork era o único repositório com permissão de escrita depois de instalada a GitHub App da Claude. A Release e a
@@ -304,3 +312,38 @@ e PT/EN, executável Linux construído e testado (`--version`, `demo`, servidor 
 - Afinar os prompts de personas/acções para o contexto local (canais, linguagem, plataformas como WhatsApp/Facebook).
 - Acrescentar uma terceira plataforma (estilo WhatsApp/grupos) se for relevante para a previsão.
 - Exportação do relatório para Word/PowerPoint.
+
+## 13. Versão 1.1 — Fontes web
+
+### Pedido
+«Como acrescentar fontes para fazer *web scraping* de jornais e redes sociais?» Escolhas do utilizador: jornais (ligações + RSS),
+Google Notícias, redes sociais por API, importação de CSV de *social listening*, PDF, livros e e-mails; construir na aplicação;
+chaves de YouTube, Facebook/Instagram e X; predefinições para Al Jazeera, CNN, Bloomberg, The New York Times, etc.
+
+### Decisões
+| Decisão | Porquê |
+|---|---|
+| Cada recolha = um documento Markdown do projecto, com `source_json` | Reaproveita todo o pipeline (segmentação, extracção, BM25, ReportAgent cita a fonte). A recolha fica auditável e removível. |
+| **Actualização incremental do grafo** (só documentos sem blocos) | Recolhas repetidas não obrigam a reconstruir; o orçamento `max_chunks` passa a ser por execução (amostra uniforme, resto fica pendente). |
+| RSS primeiro, texto completo depois | O RSS é estável e legal; abrir cada notícia dá o texto integral. Se o artigo extraído for mais curto que o resumo, fica o resumo. |
+| Extractor próprio (sem BeautifulSoup/trafilatura) | Mantém o executável pequeno. Ordem: JSON-LD `articleBody` → contentor com maior densidade de parágrafos (penaliza menus, partilhas, rodapés, ligações) → metadados. Detecta *paywall*. |
+| Redes sociais só por **API oficial** | Raspar Facebook/Instagram/X viola os termos e parte a cada mudança. YouTube (chave gratuita), Graph API v26.0 (token de página), X API v2 (paga por utilização). Reddit JSON público e Telegram `t.me/s/` são públicos. |
+| Anonimização por omissão | Particulares → «Utilizador N» (consistente dentro da recolha). Ficam identificados a própria página, contas verificadas e contas com ≥10 000 seguidores (figuras públicas/meios). Desligável nas Definições. |
+| `robots.txt` e pausas por domínio | Boa cidadania e menor risco de bloqueio. O Google Notícias é lido pelo feed RSS público (não sujeito ao robots da pesquisa). |
+| Chaves só em `settings.json` local, mascaradas («••••1234») | O valor mascarado nunca substitui a chave guardada; a API e a interface só mostram os 4 últimos caracteres. |
+| Novos formatos | EPUB (livros), .eml/.mbox/.msg (e-mails do Gmail/Thunderbird/Outlook), PowerPoint, ODT; CSV/Excel com colunas de texto + data/autor/rede/métricas convertidos em lista de publicações. |
+
+### Lógica
+- `web.py`: `Fetcher` (urllib, gzip, detecção de codificação por cabeçalho/meta/BOM com recurso a cp1252, 3 tentativas, limite 6 MB,
+  cache de `robots.txt`), `extract_article`, `parse_feed` (RSS 2.0/Atom/RDF, repara `&` soltos), `discover_feed`.
+- `services/sources.py`: colectores `rss`, `urls`, `google_news`, `youtube`, `facebook`, `instagram`, `x`, `reddit`, `telegram`;
+  `run_collection` (tarefa em segundo plano com progresso) e `preview` (amostra sem gravar). Erros parciais ficam no documento.
+- API: `GET /api/sources/meta`, `POST /api/sources/preview`, `POST /api/projects/<id>/sources/collect`.
+- Interface: botão **Recolher da web** no passo 1, separadores por fonte, predefinições por região, aviso de chave em falta;
+  secção **Fontes e redes sociais** nas Definições.
+
+### Pressupostos a validar
+1. Alguns feeds das predefinições podem mudar de endereço; a verificação no computador do utilizador indica quais responderam.
+2. A API do X é paga; sem créditos a recolha falha com mensagem clara.
+3. Facebook/Instagram só dão acesso a páginas que o utilizador administra (limite da Meta, não do programa).
+4. Conteúdo recolhido para análise interna — não republicar textos integrais.

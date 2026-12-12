@@ -234,24 +234,23 @@ def build_graph(job: Job, core: Core, project_id: str, rebuild: bool = False) ->
 
     # 1. segmentação
     job.progress(2, "A segmentar documentos…")
-    if not core.db.scalar("SELECT COUNT(*) FROM chunks WHERE project_id=?", (project_id,), 0):
-        rows = []
-        for d in docs:
-            for i, ch in enumerate(chunk_text(d["text"], settings["chunk_size"], settings["chunk_overlap"])):
-                rows.append((project_id, d["id"], i, ch))
+    chunked = {r["document_id"] for r in core.db.query("SELECT DISTINCT document_id FROM chunks WHERE project_id=?", (project_id,))}
+    rows = []
+    for d in docs:  # só documentos ainda não segmentados (permite actualizações incrementais)
+        if d["id"] in chunked:
+            continue
+        for i, ch in enumerate(chunk_text(d["text"], settings["chunk_size"], settings["chunk_overlap"])):
+            rows.append((project_id, d["id"], i, ch))
+    if rows:
         core.db.executemany("INSERT INTO chunks (project_id, document_id, idx, text) VALUES (?,?,?,?)", rows)
     chunks = core.db.query("SELECT id, text FROM chunks WHERE project_id=? AND extracted=0 ORDER BY id", (project_id,))
-    total_chunks = core.db.scalar("SELECT COUNT(*) FROM chunks WHERE project_id=?", (project_id,), 0)
-    max_chunks = int(settings["max_chunks"])
+    max_chunks = int(settings["max_chunks"])  # orçamento por execução
     skipped = 0
-    if total_chunks > max_chunks:
-        done = total_chunks - len(chunks)
-        allow = max(0, max_chunks - done)
-        if len(chunks) > allow:
-            # amostra uniforme para cobrir todo o material
-            step = len(chunks) / max(1, allow)
-            chunks = [chunks[int(i * step)] for i in range(allow)]
-            skipped = total_chunks - max_chunks
+    if len(chunks) > max_chunks:
+        # amostra uniforme para cobrir todo o material; o resto fica pendente para a próxima actualização
+        step = len(chunks) / max_chunks
+        skipped = len(chunks) - max_chunks
+        chunks = [chunks[int(i * step)] for i in range(max_chunks)]
 
     # 2. ontologia
     ontology = loads(project.get("ontology_json"), None)

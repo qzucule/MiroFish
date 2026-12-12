@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -174,7 +175,19 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Relatório
     "report_max_tool_calls": 4,
     "report_max_sections": 5,
+    # Fontes web e redes sociais
+    "web_max_items": 30,
+    "respect_robots": True,
+    "anonymize_authors": True,
+    "web_user_agent": "",
+    "youtube_api_key": "",
+    "facebook_token": "",
+    "facebook_api_version": "v26.0",
+    "instagram_user_id": "",
+    "x_bearer_token": "",
 }
+
+SECRET_KEYS = ("api_key", "youtube_api_key", "facebook_token", "x_bearer_token")
 
 
 def _env_overrides() -> Dict[str, Any]:
@@ -213,6 +226,7 @@ _NUMERIC_LIMITS = {
     "feed_size": (2, 20, int),
     "report_max_tool_calls": (1, 10, int),
     "report_max_sections": (2, 10, int),
+    "web_max_items": (1, 500, int),
 }
 
 
@@ -250,8 +264,14 @@ class Settings:
             clean["content_language"] = "pt-PT"
         if clean["ui_language"] not in ("pt", "en"):
             clean["ui_language"] = "pt"
-        for key in ("base_url", "api_key", "model"):
+        for key in ("base_url", "api_key", "model", "web_user_agent", "youtube_api_key", "facebook_token",
+                    "facebook_api_version", "instagram_user_id", "x_bearer_token"):
             clean[key] = str(clean.get(key) or "").strip()
+        if not re.match(r"^v\d+\.\d+$", clean["facebook_api_version"]):
+            clean["facebook_api_version"] = DEFAULT_SETTINGS["facebook_api_version"]
+        for key in ("respect_robots", "anonymize_authors"):
+            v = clean.get(key)
+            clean[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes", "sim")
         return clean
 
     def all(self) -> Dict[str, Any]:
@@ -269,7 +289,7 @@ class Settings:
                 if key not in DEFAULT_SETTINGS:
                     continue
                 # Uma chave mascarada vinda da interface não substitui a verdadeira.
-                if key == "api_key" and isinstance(value, str) and value.startswith("••"):
+                if key in SECRET_KEYS and isinstance(value, str) and value.startswith("••"):
                     continue
                 merged[key] = value
             if values and values.get("provider") and values.get("provider") != self._data.get("provider"):
@@ -286,7 +306,8 @@ class Settings:
 
     def public(self) -> Dict[str, Any]:
         data = self.all()
-        key = data.get("api_key") or ""
-        data["api_key"] = ("••••" + key[-4:]) if key else ""
-        data["has_api_key"] = bool(key)
+        for k in SECRET_KEYS:
+            key = data.get(k) or ""
+            data[k] = ("••••" + key[-4:]) if key else ""
+            data["has_" + k] = bool(key)
         return data

@@ -17,10 +17,10 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "mirofish" / "static"), "mirofish/static")],
     hiddenimports=[
-        "waitress", "certifi",
+        "waitress", "certifi", "olefile", "mailbox", "email.policy",
         "mirofish.server", "mirofish.services.graph", "mirofish.services.environment",
         "mirofish.services.simulation", "mirofish.services.report", "mirofish.services.interact",
-        "mirofish.services.projects", "mirofish.mock_llm",
+        "mirofish.services.projects", "mirofish.services.sources", "mirofish.web", "mirofish.mock_llm",
     ],
     excludes=["tkinter", "matplotlib", "numpy", "pandas", "PIL", "IPython", "pytest"],
     noarchive=False,

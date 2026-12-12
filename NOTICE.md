@@ -22,7 +22,12 @@ Distribuídos a partir dos pacotes `@fontsource/*` (npm).
 
 ## Dependências de execução
 
-Flask (BSD-3), Waitress (ZPL 2.1), pypdf (BSD-3), openpyxl (MIT), certifi (MPL-2.0).
+Flask (BSD-3), Waitress (ZPL 2.1), pypdf (BSD-3), openpyxl (MIT), certifi (MPL-2.0), olefile (BSD-2).
+
+## Fontes web
+
+Os nomes de jornais e redes sociais nas predefinições identificam fontes públicas; o programa não tem ligação a nenhuma delas.
+Os conteúdos recolhidos pertencem aos respectivos autores e devem ser usados para análise interna, respeitando os termos de cada serviço.
 
 ## Exemplo incluído
 
