@@ -273,14 +273,16 @@ e PT/EN, executável Linux construído e testado (`--version`, `demo`, servidor 
 
 ## 10. Publicação no GitHub
 
-- A conta `qzucule` foi ligada à sessão, mas a integração **não pode criar repositórios novos**
-  (`403 Resource not accessible by integration`) e **não pode escrever** enquanto a GitHub App da Claude não estiver instalada na conta
-  (instalação: <https://github.com/apps/claude/installations/select_target>).
-- Destino preferido: repositório dedicado **`qzucule/mirofish-standalone`** (criado vazio pelo utilizador), com o código no ramo `main`.
-- Alternativa: ramo **`standalone`** no fork existente `qzucule/MiroFish` (histórico próprio; o ramo `main` do fork não é alterado;
-  o fork é público).
-- **Executáveis:** num repositório próprio, o workflow *Executáveis* corre ao publicar uma etiqueta `v1.0.0` (ou manualmente em
-  *Actions → Executáveis → Run workflow*). Em forks, o GitHub desactiva o Actions por omissão — é preciso activá-lo no separador *Actions*.
+- **Publicado em:** <https://github.com/qzucule/MiroFish/tree/standalone> — ramo **`standalone`** do fork `qzucule/MiroFish`,
+  com histórico próprio (não mistura com o código original; o ramo `main` do fork não foi alterado). O fork é **público**.
+- Porquê aqui: a integração GitHub da sessão não pode criar repositórios novos (`403 Resource not accessible by integration`);
+  o fork era o único repositório com permissão de escrita depois de instalada a GitHub App da Claude.
+- **Repositório dedicado (opcional):** criar no GitHub um repositório vazio `mirofish-standalone` e enviar o ramo:
+  `git clone -b standalone https://github.com/qzucule/MiroFish mirofish-standalone && cd mirofish-standalone &&`
+  `git push https://github.com/qzucule/mirofish-standalone.git standalone:main`.
+- **Executáveis:** etiqueta `v1.0.0` publicada no ramo `standalone`. O GitHub desactiva o Actions em forks por omissão: no separador
+  *Actions* do fork, active os workflows; depois *Executáveis → Run workflow* (escolher o ramo `standalone`) ou volte a publicar a etiqueta.
+  O workflow corre os testes, constrói Windows/macOS/Linux, verifica cada executável e cria a Release.
 
 ## 11. Pressupostos a validar
 
