@@ -43,7 +43,7 @@ O **MiroFish Standalone** é uma reimplementação auto-contida do fluxo do [Mir
 
 ### Opção A — executável (sem instalar nada)
 
-Descarregue da página **Releases** do repositório o ficheiro do seu sistema e execute-o:
+Descarregue da página **[Releases](https://github.com/qzucule/MiroFish/releases/latest)** o ficheiro do seu sistema e execute-o:
 
 - **Windows**: `MiroFish-Standalone-Windows.exe` (se o SmartScreen avisar: *Mais informações → Executar mesmo assim*)
 - **macOS**: `MiroFish-Standalone-macOS` → `chmod +x` e abrir com botão direito → *Abrir* (binário não assinado)
@@ -51,8 +51,8 @@ Descarregue da página **Releases** do repositório o ficheiro do seu sistema e 
 
 A aplicação abre sozinha no browser em `http://127.0.0.1:5001`. Fechar a janela da consola termina o programa.
 
-> Os executáveis são gerados automaticamente pelo GitHub Actions (`.github/workflows/release.yml`) sempre que se publica uma etiqueta `vX.Y.Z`,
-> ou manualmente em *Actions → Executáveis → Run workflow*.
+> Os executáveis são gerados e verificados automaticamente pelo GitHub Actions (`.github/workflows/release.yml`) a cada envio para o ramo
+> `standalone`; a versão da Release vem de `mirofish/__init__.py`.
 
 ### Opção B — com Python 3.10+
 

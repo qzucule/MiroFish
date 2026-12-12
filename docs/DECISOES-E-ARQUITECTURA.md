@@ -273,24 +273,28 @@ e PT/EN, executável Linux construído e testado (`--version`, `demo`, servidor 
 
 ## 10. Publicação no GitHub
 
-- **Publicado em:** <https://github.com/qzucule/MiroFish/tree/standalone> — ramo **`standalone`** do fork `qzucule/MiroFish`,
+- **Código:** <https://github.com/qzucule/MiroFish/tree/standalone> — ramo **`standalone`** do fork `qzucule/MiroFish`,
   com histórico próprio (não mistura com o código original; o ramo `main` do fork não foi alterado). O fork é **público**.
-- Porquê aqui: a integração GitHub da sessão não pode criar repositórios novos (`403 Resource not accessible by integration`);
-  o fork era o único repositório com permissão de escrita depois de instalada a GitHub App da Claude.
+- **Executáveis:** <https://github.com/qzucule/MiroFish/releases/tag/v1.0.0> — Release `v1.0.0` com
+  `MiroFish-Standalone-Windows.exe` (~15,6 MB), `MiroFish-Standalone-macOS` (~14,3 MB) e `MiroFish-Standalone-Linux` (~30 MB).
+  Gerados pelo workflow *Executáveis*, que em cada sistema corre os 17 testes, constrói o executável e **verifica-o**
+  (`--version` e pipeline `demo` completo) antes de publicar. O workflow *Testes* corre em Ubuntu e Windows com Python 3.11 e 3.12.
+- **Porquê um ramo no fork:** a integração GitHub da sessão não pode criar repositórios novos (`403 Resource not accessible by integration`)
+  nem enviar etiquetas; o fork era o único repositório com permissão de escrita depois de instalada a GitHub App da Claude. A Release e a
+  etiqueta `v1.0.0` são criadas pelo próprio workflow (a versão vem de `mirofish/__init__.py`), que corre a cada envio para o ramo `standalone`
+  (alterações só em documentação não reconstroem os executáveis).
+- **Nova versão:** alterar `__version__` em `mirofish/__init__.py` e enviar para `standalone` → nova Release `vX.Y.Z`.
 - **Repositório dedicado (opcional):** criar no GitHub um repositório vazio `mirofish-standalone` e enviar o ramo:
   `git clone -b standalone https://github.com/qzucule/MiroFish mirofish-standalone && cd mirofish-standalone &&`
-  `git push https://github.com/qzucule/mirofish-standalone.git standalone:main`.
-- **Executáveis:** etiqueta `v1.0.0` publicada no ramo `standalone`. O GitHub desactiva o Actions em forks por omissão: no separador
-  *Actions* do fork, active os workflows; depois *Executáveis → Run workflow* (escolher o ramo `standalone`) ou volte a publicar a etiqueta.
-  O workflow corre os testes, constrói Windows/macOS/Linux, verifica cada executável e cria a Release.
+  `git push https://github.com/qzucule/mirofish-standalone.git standalone:main` (depois trocar `standalone` por `main` nos workflows).
 
 ## 11. Pressupostos a validar
 
 1. **"Standalone" = um programa local sem serviços externos** (excepto o LLM, que pode ser local). Se a intenção era outra
    (ex.: alterar o próprio fork do original para correr offline), o caminho seria diferente.
-2. **Repositório:** repositório dedicado (preferido) vs. ramo `standalone` no fork existente (ver §10).
-3. **Visibilidade:** o fork `qzucule/MiroFish` é **público**; um repositório dedicado pode ser privado. Nada de confidencial foi incluído
-   (o exemplo é fictício).
+2. **Repositório:** ficou no ramo `standalone` do fork existente; um repositório dedicado é opcional (ver §10).
+3. **Visibilidade:** o fork `qzucule/MiroFish` é **público**, logo o código e os executáveis também. Nada de confidencial foi incluído
+   (o exemplo é fictício). Para privado, use um repositório dedicado privado.
 4. **Modelo por omissão nas Definições** — os nomes de modelos dos fornecedores mudam; confirmar o modelo disponível na sua conta.
 5. **Escala:** pensado para dezenas a poucas centenas de agentes por simulação (custo linear nos agentes activos).
 
